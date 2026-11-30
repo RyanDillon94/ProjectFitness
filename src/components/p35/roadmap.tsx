@@ -71,6 +71,9 @@ export function Roadmap() {
   // Fetch dynamic active phase and block from the engine
   const { activePhase, activeBlock } = getActiveBlockDetails();
 
+  // Badge status is derived from the dates (via the engine), not the stored phase.status
+  const activePhaseIdx = phases.findIndex((p) => p.id === activePhase?.id);
+
   const firstPhase = phases[0];
   const lastPhase = phases[phases.length - 1];
   const footerQuote = plan.footerQuote;
@@ -107,7 +110,16 @@ export function Roadmap() {
 
       {/* Accordion defaults to the active phase's ID */}
       <Accordion type="single" collapsible defaultValue={`phase-${activePhase?.id ?? firstPhase.id}`} className="mt-4">
-        {phases.map((phase) => {
+        {phases.map((phase, phaseIdx) => {
+          const status =
+            activePhaseIdx === -1
+              ? phase.status
+              : phaseIdx < activePhaseIdx
+                ? "complete"
+                : phaseIdx === activePhaseIdx
+                  ? "active"
+                  : "upcoming";
+
           // Default tab: the active block in the active phase, otherwise Block 1
           const activeIdx =
             phase.id === activePhase?.id
@@ -127,21 +139,21 @@ export function Roadmap() {
                     {/* Status Badges */}
                     <Badge
                       className={
-                        phase.status === "active"
+                        status === "active"
                           ? "bg-primary/20 text-primary hover:bg-primary/25"
-                          : phase.status === "complete"
+                          : status === "complete"
                           ? "bg-surface-2 text-muted-foreground hover:bg-surface-2/80"
                           : "bg-muted text-muted-foreground hover:bg-muted"
                       }
                     >
-                      {phase.status === "active" && "Active"}
-                      {phase.status === "complete" && (
+                      {status === "active" && "Active"}
+                      {status === "complete" && (
                         <span className="flex items-center gap-1">
                           <CheckCircle2 className="size-3" />
                           Complete
                         </span>
                       )}
-                      {phase.status === "upcoming" && "Upcoming"}
+                      {status === "upcoming" && "Upcoming"}
                     </Badge>
                   </div>
                   <span className="text-xs text-muted-foreground">
