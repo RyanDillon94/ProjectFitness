@@ -14,10 +14,11 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { Check, Loader2, Send, Settings2, X } from "lucide-react";
+import { AlertTriangle, Check, Loader2, Send, Settings2, X } from "lucide-react";
 import { toast } from "sonner";
 import { APP_NAME } from "@/lib/config";
 import { getPlan, savePlan } from "@/lib/planEngine";
+import { reviewPlanUpdate, type PlanChange } from "@/lib/planValidation";
 import type { PlanState } from "@/lib/planTypes";
 
 // ============================================================
@@ -25,7 +26,10 @@ import type { PlanState } from "@/lib/planTypes";
 // ============================================================
 
 const MODEL_COOLDOWN_MS = 60_000;
-const MODEL_TIMEOUT_MS = 7_000;
+// The final reply contains the whole plan as JSON, which takes longer than chat.
+const MODEL_TIMEOUT_MS = 15_000;
+// How many recent messages the coach sees. Long enough to still include what was agreed.
+const HISTORY_WINDOW = 16;
 
 const MODELS = [
   "gemini-3.8-flash",
@@ -136,6 +140,9 @@ export type ChatMessage = {
 type PendingUpdate = {
   profile: Record<string, any>;
   explanation: string;
+  changes: PlanChange[];
+  errors: string[];
+  warnings: string[];
 };
 
 // ============================================================
@@ -214,6 +221,34 @@ The athlete is allowed to disagree.
 If they disagree, discuss the alternative rather than immediately applying it.
 
 ============================================================
+HOW THE APP USES THE PROTOCOL
+============================================================
+
+- "habits": if this array is non-empty it replaces ALL generated habits for every block. Keep it as [] so habits stay block-driven.
+- The app always generates these daily habits itself: workout, morning routine, steps, protein and calories. Their wording comes from "habitLabels" and "dailyTargets". Never add them again as blockHabits (steps is the only exception: add a "steps" blockHabit only if its wording must differ).
+- "blockHabits" on a block are EXTRA daily habits, shown only while that block is active.
+- Every habit has a "key" that links to logged history. Never rename or reuse a key. To retire a habit, remove it. To add one, invent a new unique key.
+- "dailyTargets" (calories, protein, steps, routine) are global, not per block. Changing them changes every day from now on.
+- The first bullet of each block is shown on the dashboard as that block's Goal, so make it the single most important aim.
+- A block "window" such as "Weeks 13–24" is display text only and must match the block's real length.
+- Block start and end dates are inclusive and blocks must run back to back: the next block starts the day after the previous one ends.
+- Phase "status" is worked out from the dates by the app. Only edit it when jumping phases early.
+- Anything weekly or counted (for example "no alcohol 5 days", "conditioning finisher twice a week", sleep targets) belongs in the app's separate weekly protocol, not in this protocol. Suggest the athlete sets those there instead of adding them as daily habits.
+- goalWeight, startingWeight, programStart and all dates stay unchanged unless the athlete asks to change them.
+
+============================================================
+STARTING A NEW BLOCK OR PHASE
+============================================================
+
+When the athlete says a new block or phase is starting, run a short check-in before proposing anything:
+1. How did the last block go compared with its aim (weight trend, adherence, strength, sleep)?
+2. Do calories, protein, steps and the routine still fit the new block?
+3. Which block-specific habits and bullets should change? Keep the first bullet as the goal.
+4. Do any dates, windows or the long-term plan need to move?
+
+Then propose ONE consolidated list of changes and ask for explicit confirmation.
+
+============================================================
 FINAL JSON
 ============================================================
 
@@ -230,6 +265,7 @@ The updated protocol MUST:
 - Keep habits as daily actionable behaviours.
 - Keep dailyTargets fully populated.
 - Keep the roadmap structure intact unless explicitly changed.
+- Include EVERY phase and EVERY block, never a shortened or partial list.
 
 When producing the final update:
 
@@ -317,7 +353,7 @@ export async function callGemini(
   messages: ChatMessage[],
   systemPrompt: string = buildSystemPrompt(),
 ): Promise<string> {
-  const contents = messages.slice(-8).map((message) => ({
+  const contents = messages.slice(-HISTORY_WINDOW).map((message) => ({
     role: message.role,
     parts: [{ text: message.text }],
   }));
@@ -564,6 +600,14 @@ export function RecalibrateModal() {
                 (jsonMatch[1] ?? "").trim(),
               );
 
+            if (
+              !updatedProfile ||
+              typeof updatedProfile !== "object" ||
+              Array.isArray(updatedProfile)
+            ) {
+              throw new Error("Coach JSON was not an object");
+            }
+
             const explanation = reply
               .replace(
                 /```json\s*[\s\S]*?```/g,
@@ -571,11 +615,18 @@ export function RecalibrateModal() {
               )
               .trim();
 
+            // Check the proposal and work out exactly what it would change.
+            const review = reviewPlanUpdate(
+              getPlan(),
+              updatedProfile,
+            );
+
             setPendingUpdate({
               profile: updatedProfile,
               explanation:
                 explanation ||
                 "The agreed protocol changes are ready for review.",
+              ...review,
             });
 
             setMessages([
@@ -640,6 +691,14 @@ export function RecalibrateModal() {
   const applyPendingUpdate = useCallback(() => {
     if (!pendingUpdate) return;
 
+    // Never save a proposal that failed validation.
+    if (pendingUpdate.errors.length > 0) {
+      toast.error(
+        "This version has problems. Don't apply it and ask the coach to fix them.",
+      );
+      return;
+    }
+
     try {
       savePlan({
         ...getPlan(),
@@ -688,6 +747,9 @@ export function RecalibrateModal() {
   // ============================================================
   // RENDER
   // ============================================================
+
+  const hasErrors = (pendingUpdate?.errors.length ?? 0) > 0;
+  const changeCount = pendingUpdate?.changes.length ?? 0;
 
   return (
     <Dialog
@@ -793,6 +855,66 @@ export function RecalibrateModal() {
                 />
               </div>
 
+              {hasErrors && (
+                <div className="space-y-1.5 rounded-md border border-destructive/40 bg-destructive/10 p-2.5">
+                  <p className="flex items-center gap-1.5 text-xs font-semibold text-destructive">
+                    <AlertTriangle className="size-3.5" />
+                    This version can't be applied
+                  </p>
+                  <ul className="space-y-1 text-xs text-destructive">
+                    {pendingUpdate.errors.map((e) => (
+                      <li key={e}>• {e}</li>
+                    ))}
+                  </ul>
+                  <p className="text-xs text-muted-foreground">
+                    Press Don't Apply, then tell the coach what to fix and ask for the update again.
+                  </p>
+                </div>
+              )}
+
+              {pendingUpdate.warnings.length > 0 && (
+                <div className="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5">
+                  <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-500">
+                    <AlertTriangle className="size-3.5" />
+                    Check these before applying
+                  </p>
+                  <ul className="space-y-1 text-xs text-amber-500">
+                    {pendingUpdate.warnings.map((w) => (
+                      <li key={w}>• {w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-foreground">
+                  {changeCount === 0
+                    ? "No changes detected"
+                    : `${changeCount} change${changeCount === 1 ? "" : "s"} to your plan`}
+                </p>
+
+                {changeCount > 0 && (
+                  <ul className="max-h-64 space-y-2 overflow-y-auto pr-1 text-xs">
+                    {pendingUpdate.changes.map((c, i) => (
+                      <li
+                        key={`${c.path}-${i}`}
+                        className="space-y-0.5 rounded-md bg-background/40 p-2"
+                      >
+                        <p className="font-medium text-foreground break-words">
+                          {c.path}
+                        </p>
+                        <p className="text-muted-foreground line-through break-words">
+                          {c.before}
+                        </p>
+                        <p className="text-primary break-words">
+                          {c.after}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
               <div className="flex gap-2 pt-1">
                 <Button
                   variant="outline"
@@ -808,6 +930,7 @@ export function RecalibrateModal() {
                   size="sm"
                   className="flex-1"
                   onClick={applyPendingUpdate}
+                  disabled={hasErrors}
                 >
                   <Check className="size-4 mr-1.5" />
                   Apply Changes
@@ -909,4 +1032,3 @@ export function RecalibrateModal() {
     </Dialog>
   );
 }
-
