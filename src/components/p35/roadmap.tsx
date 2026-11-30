@@ -45,7 +45,7 @@ function getPhaseWindow(phase: PhaseDef, offsetDays: number): string {
 
   const firstBlock = phase.blocks[0];
   const lastBlock = phase.blocks[phase.blocks.length - 1];
-  
+
   const { start } = getShiftedBlockDates(firstBlock.start, firstBlock.end, offsetDays);
   const { end } = getShiftedBlockDates(lastBlock.start, lastBlock.end, offsetDays);
 
@@ -67,10 +67,10 @@ export function Roadmap() {
   const offsetDays = getDeloadOffset();
   const plan = getPlan();
   const phases = getPhases();
-  
-  // Fetch dynamic active phase from the engine
-  const { activePhase } = getActiveBlockDetails();
-  
+
+  // Fetch dynamic active phase and block from the engine
+  const { activePhase, activeBlock } = getActiveBlockDetails();
+
   const firstPhase = phases[0];
   const lastPhase = phases[phases.length - 1];
   const footerQuote = plan.footerQuote;
@@ -107,87 +107,96 @@ export function Roadmap() {
 
       {/* Accordion defaults to the active phase's ID */}
       <Accordion type="single" collapsible defaultValue={`phase-${activePhase?.id ?? firstPhase.id}`} className="mt-4">
-        {phases.map((phase) => (
-          <AccordionItem key={phase.id} value={`phase-${phase.id}`} className="border-border">
-            <AccordionTrigger className="py-4 hover:no-underline">
-              <div className="flex w-full flex-col items-start gap-1.5 pr-2 text-left">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-display text-sm font-bold">
-                    Phase {phase.id}: {phase.title}
-                  </span>
-                  
-                  {/* Status Badges */}
-                  <Badge
-                    className={
-                      phase.status === "active"
-                        ? "bg-primary/20 text-primary hover:bg-primary/25"
-                        : phase.status === "complete"
-                        ? "bg-surface-2 text-muted-foreground hover:bg-surface-2/80"
-                        : "bg-muted text-muted-foreground hover:bg-muted"
-                    }
-                  >
-                    {phase.status === "active" && "Active"}
-                    {phase.status === "complete" && (
-                      <span className="flex items-center gap-1">
-                        <CheckCircle2 className="size-3" />
-                        Complete
-                      </span>
-                    )}
-                    {phase.status === "upcoming" && "Upcoming"}
-                  </Badge>
-                </div>
-                <span className="text-xs text-muted-foreground">
-                  {getPhaseWindow(phase, offsetDays)} &mdash; {phase.summary}
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {phase.badges.map((b) => (
-                    <Badge key={b} variant="outline" className="border-primary/40 text-[11px] text-primary">
-                      {b}
+        {phases.map((phase) => {
+          // Default tab: the active block in the active phase, otherwise Block 1
+          const activeIdx =
+            phase.id === activePhase?.id
+              ? phase.blocks.findIndex((b) => b.start === activeBlock?.start)
+              : 0;
+          const defaultBlockTab = `block-${Math.max(0, activeIdx)}`;
+
+          return (
+            <AccordionItem key={phase.id} value={`phase-${phase.id}`} className="border-border">
+              <AccordionTrigger className="py-4 hover:no-underline">
+                <div className="flex w-full flex-col items-start gap-1.5 pr-2 text-left">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-display text-sm font-bold">
+                      Phase {phase.id}: {phase.title}
+                    </span>
+
+                    {/* Status Badges */}
+                    <Badge
+                      className={
+                        phase.status === "active"
+                          ? "bg-primary/20 text-primary hover:bg-primary/25"
+                          : phase.status === "complete"
+                          ? "bg-surface-2 text-muted-foreground hover:bg-surface-2/80"
+                          : "bg-muted text-muted-foreground hover:bg-muted"
+                      }
+                    >
+                      {phase.status === "active" && "Active"}
+                      {phase.status === "complete" && (
+                        <span className="flex items-center gap-1">
+                          <CheckCircle2 className="size-3" />
+                          Complete
+                        </span>
+                      )}
+                      {phase.status === "upcoming" && "Upcoming"}
                     </Badge>
-                  ))}
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    {getPhaseWindow(phase, offsetDays)} &mdash; {phase.summary}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {phase.badges.map((b) => (
+                      <Badge key={b} variant="outline" className="border-primary/40 text-[11px] text-primary">
+                        {b}
+                      </Badge>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            </AccordionTrigger>
-            <AccordionContent>
-              <Tabs defaultValue="block-0">
-                <TabsList className="grid w-full grid-cols-2">
+              </AccordionTrigger>
+              <AccordionContent>
+                <Tabs defaultValue={defaultBlockTab}>
+                  <TabsList className="grid w-full grid-cols-2">
+                    {phase.blocks.map((block, i) => (
+                      <TabsTrigger key={block.name} value={`block-${i}`} className="text-xs">
+                        Block {i + 1}
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
                   {phase.blocks.map((block, i) => (
-                    <TabsTrigger key={block.name} value={`block-${i}`} className="text-xs">
-                      Block {i + 1}
-                    </TabsTrigger>
+                    <TabsContent key={block.name} value={`block-${i}`} className="mt-3 space-y-3">
+                      <div>
+                        <p className="text-sm font-semibold">{block.name}</p>
+                        <p className="stat-label mt-0.5">{block.window}</p>
+                      </div>
+                      <p className="flex items-center gap-1.5 text-xs font-medium text-primary">
+                        <Calendar className="size-3.5 shrink-0" />
+                        {formatBlockWindow(block.start, block.end, offsetDays)}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {block.focus.map((f) => (
+                          <Badge key={f} className="bg-surface-2 text-[11px] text-foreground hover:bg-surface-2">
+                            {f}
+                          </Badge>
+                        ))}
+                      </div>
+                      <ul className="space-y-1.5">
+                        {block.bullets.map((line) => (
+                          <li key={line} className="flex gap-2 text-sm text-muted-foreground">
+                            <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-primary" />
+                            {line}
+                          </li>
+                        ))}
+                      </ul>
+                    </TabsContent>
                   ))}
-                </TabsList>
-                {phase.blocks.map((block, i) => (
-                  <TabsContent key={block.name} value={`block-${i}`} className="mt-3 space-y-3">
-                    <div>
-                      <p className="text-sm font-semibold">{block.name}</p>
-                      <p className="stat-label mt-0.5">{block.window}</p>
-                    </div>
-                    <p className="flex items-center gap-1.5 text-xs font-medium text-primary">
-                      <Calendar className="size-3.5 shrink-0" />
-                      {formatBlockWindow(block.start, block.end, offsetDays)}
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {block.focus.map((f) => (
-                        <Badge key={f} className="bg-surface-2 text-[11px] text-foreground hover:bg-surface-2">
-                          {f}
-                        </Badge>
-                      ))}
-                    </div>
-                    <ul className="space-y-1.5">
-                      {block.bullets.map((line) => (
-                        <li key={line} className="flex gap-2 text-sm text-muted-foreground">
-                          <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-primary" />
-                          {line}
-                        </li>
-                      ))}
-                    </ul>
-                  </TabsContent>
-                ))}
-              </Tabs>
-            </AccordionContent>
-          </AccordionItem>
-        ))}
+                </Tabs>
+              </AccordionContent>
+            </AccordionItem>
+          );
+        })}
       </Accordion>
 
       <div className="mt-6 flex justify-center border-t border-border/40 pb-2 pt-4">
