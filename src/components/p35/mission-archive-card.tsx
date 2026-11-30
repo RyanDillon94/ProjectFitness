@@ -58,11 +58,23 @@ type BlockGroup = {
     label: string;
     completed: number;
     total: number;
-    weeklyTarget: number;
     pct: number;
   }[];
   protocolStats: { completed: number; total: number };
 };
+
+// Normalise recalibrated or verbose labels so mid-block changes merge cleanly
+function normalizeBlockHabitLabel(rawLabel: string): string {
+  const lower = rawLabel.toLowerCase();
+  if (lower.startsWith("hit at ") || lower.startsWith("hit the ")) {
+    return "Morning Standard";
+  }
+  if (lower.startsWith("workout")) return "Workouts";
+  if (lower.includes("steps")) return "12.5k Steps";
+  if (lower.startsWith("protein")) return "Protein Target";
+  if (lower.startsWith("calorie")) return "Calorie Target";
+  return rawLabel.replace(/\s*\(.*?\)\s*/g, "").trim();
+}
 
 function formatHolidayDay(key: string) {
   return new Date(`${key}T12:00:00Z`).toLocaleDateString("en-GB", {
@@ -109,19 +121,19 @@ export function MissionArchiveCard() {
   const [isOpen, setIsOpen] = useState(false);
   const [archives, setArchives] = useState<ArchivedWeek[]>([]);
 
-  // Controls whether each block accordion is expanded.
+  // Controls whether each block accordion is expanded (collapsed by default for a clean overview)
   const [expandedBlocks, setExpandedBlocks] = useState<Record<string, boolean>>({});
 
-  // Controls whether each individual week is expanded.
+  // Controls whether each individual week is expanded
   const [expandedWeeks, setExpandedWeeks] = useState<Record<string, boolean>>({});
 
-  // Controls whether each week's AI synthesis is expanded.
+  // Controls whether each week's AI synthesis is expanded
   const [expandedAI, setExpandedAI] = useState<Record<string, boolean>>({});
 
-  // Controls whether individual protocol-goal notes are expanded.
+  // Controls whether individual protocol-goal notes are expanded
   const [expandedNotes, setExpandedNotes] = useState<Record<string, boolean>>({});
 
-  // Controls the first stage of the two-step delete confirmation.
+  // Controls the first stage of the two-step delete confirmation
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
 
   const formatDate = (dateString: string) => {
@@ -154,7 +166,6 @@ export function MissionArchiveCard() {
       { phaseTitle: string; blockName: string; weeks: ArchivedWeek[] }
     >();
 
-    // archives are sorted newest -> oldest
     archives.forEach((archive) => {
       const targetDate = new Date(archive.date);
       const fallbackBlock = getActiveBlockCountdown(targetDate);
@@ -171,7 +182,6 @@ export function MissionArchiveCard() {
     return Array.from(map.entries()).map(([key, group]) => {
       const { phaseTitle, blockName, weeks } = group;
 
-      // Separate standard weeks from holiday weeks for accurate compliance averaging
       const standardWeeks = weeks.filter(
         (w) => !(w.holidayMode?.periods && w.holidayMode.periods.length > 0)
       );
@@ -186,7 +196,6 @@ export function MissionArchiveCard() {
             )
           : 0;
 
-      // Calculate overall date span (oldest start -> newest end)
       const newest = weeks[0];
       const oldest = weeks[weeks.length - 1];
       const oldestRange = oldest.dateRange || getWeekRange(oldest.date);
@@ -196,23 +205,16 @@ export function MissionArchiveCard() {
       const dateSpan =
         weeks.length === 1 ? newestRange : `${startLabel} – ${endLabel}`;
 
-      // Aggregate habit breakdown across all non-holiday weeks in this block
-      const habitTotals = new Map<
-        string,
-        { completed: number; total: number; weeklyTarget: number }
-      >();
+      // Aggregate & merge normalised habit breakdown across all non-holiday weeks in this block
+      const habitTotals = new Map<string, { completed: number; total: number }>();
 
       standardWeeks.forEach((w) => {
         (w.breakdown ?? []).forEach((b) => {
-          const prev = habitTotals.get(b.label) || {
-            completed: 0,
-            total: 0,
-            weeklyTarget: b.total,
-          };
-          habitTotals.set(b.label, {
+          const cleanLabel = normalizeBlockHabitLabel(b.label);
+          const prev = habitTotals.get(cleanLabel) || { completed: 0, total: 0 };
+          habitTotals.set(cleanLabel, {
             completed: prev.completed + (b.completed || 0),
             total: prev.total + (b.total || 0),
-            weeklyTarget: b.total || prev.weeklyTarget,
           });
         });
       });
@@ -222,12 +224,10 @@ export function MissionArchiveCard() {
           label,
           completed: stats.completed,
           total: stats.total,
-          weeklyTarget: stats.weeklyTarget,
           pct: stats.total > 0 ? Math.round((stats.completed / stats.total) * 100) : 0,
         })
       );
 
-      // Aggregate weekly protocol goals
       let protocolCompleted = 0;
       let protocolTotal = 0;
       weeks.forEach((w) => {
@@ -279,18 +279,7 @@ export function MissionArchiveCard() {
     );
 
     setArchives(loaded);
-
-    // Auto-expand the most recent block so your latest weeks are immediately accessible
-    if (loaded.length > 0) {
-      const latest = loaded[0];
-      const fallback = getActiveBlockCountdown(new Date(latest.date));
-      const pTitle = latest.phaseTitle || fallback.phaseTitle || APP_NAME;
-      const bName = latest.blockName || fallback.blockName || "Execution Phase";
-      setExpandedBlocks({ [`${pTitle}::${bName}`]: true });
-    } else {
-      setExpandedBlocks({});
-    }
-
+    setExpandedBlocks({});
     setExpandedWeeks({});
     setExpandedAI({});
     setExpandedNotes({});
@@ -418,7 +407,7 @@ export function MissionArchiveCard() {
           </SheetDescription>
         </SheetHeader>
 
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 bg-background">
+        <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4 bg-background">
           {blockGroups.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border bg-surface-2/20 p-6 text-center">
               <p className="text-sm font-semibold text-muted-foreground">
@@ -443,7 +432,7 @@ export function MissionArchiveCard() {
                   <button
                     type="button"
                     onClick={() => toggleBlock(group.key)}
-                    className="w-full px-4 py-4 flex items-center justify-between gap-3 text-left hover:bg-surface-2/50 transition-colors"
+                    className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-surface-2/50 transition-colors"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-primary">
@@ -474,21 +463,16 @@ export function MissionArchiveCard() {
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <div className="text-right">
-                        <div
-                          className={`min-w-[54px] h-7 px-2.5 flex items-center justify-center rounded-full text-xs font-bold ${
-                            group.avgCompliance >= 80
-                              ? "bg-emerald-500/20 text-emerald-400"
-                              : group.avgCompliance >= 50
-                              ? "bg-amber-500/20 text-amber-400"
-                              : "bg-rose-500/20 text-rose-400"
-                          }`}
-                        >
-                          {group.avgCompliance}%
-                        </div>
-                        <span className="block text-[9px] uppercase tracking-wider text-muted-foreground mt-0.5 text-center">
-                          Block Avg
-                        </span>
+                      <div
+                        className={`min-w-[52px] h-7 px-2.5 flex items-center justify-center rounded-full text-xs font-bold ${
+                          group.avgCompliance >= 80
+                            ? "bg-emerald-500/20 text-emerald-400"
+                            : group.avgCompliance >= 50
+                            ? "bg-amber-500/20 text-amber-400"
+                            : "bg-rose-500/20 text-rose-400"
+                        }`}
+                      >
+                        {group.avgCompliance}%
                       </div>
 
                       <div className="size-7 flex items-center justify-center rounded-md bg-surface-2/60">
@@ -501,45 +485,38 @@ export function MissionArchiveCard() {
                     </div>
                   </button>
 
-                  {/* EXPANDED BLOCK CONTENT (HIGH-LEVEL STATS + NESTED WEEKS) */}
+                  {/* EXPANDED BLOCK CONTENT */}
                   {isBlockExpanded && (
                     <div className="border-t border-border/60 bg-background/50 p-3.5 space-y-3.5">
-                      {/* HIGH-LEVEL BLOCK COMPLIANCE SUMMARY */}
+                      {/* CLEAN BLOCK SUMMARY */}
                       {(group.aggregatedHabits.length > 0 ||
                         group.protocolStats.total > 0) && (
-                        <div className="rounded-xl border border-border/60 bg-surface-2/40 p-3.5 space-y-3">
-                          <div className="flex items-center justify-between gap-2">
+                        <div className="rounded-xl border border-border/60 bg-surface-2/40 p-3.5 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 pb-0.5">
                             <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-bold">
-                              Block Compliance Summary
+                              Block Summary
                             </p>
                             {group.protocolStats.total > 0 && (
-                              <span className="text-[11px] font-semibold text-foreground/90">
-                                Protocols:{" "}
-                                <span className="text-primary font-bold">
+                              <span className="text-[11px] text-muted-foreground">
+                                Protocols{" "}
+                                <strong className="text-foreground">
                                   {group.protocolStats.completed}/
                                   {group.protocolStats.total}
-                                </span>
+                                </strong>
                               </span>
                             )}
                           </div>
 
                           {group.aggregatedHabits.length > 0 && (
-                            <div className="grid grid-cols-1 gap-2">
+                            <div className="space-y-2">
                               {group.aggregatedHabits.map((h) => (
                                 <div key={h.label} className="space-y-1">
                                   <div className="flex items-center justify-between gap-2 text-xs">
-                                    <div className="flex items-center gap-1.5 min-w-0">
-                                      <span className="text-foreground/90 truncate">
-                                        {h.label}
-                                      </span>
-                                      <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
-                                        {h.weeklyTarget === 5
-                                          ? "Weekdays"
-                                          : `${h.weeklyTarget}d/wk`}
-                                      </span>
-                                    </div>
+                                    <span className="text-foreground/90 font-medium truncate">
+                                      {h.label}
+                                    </span>
                                     <span
-                                      className={`font-semibold shrink-0 ${
+                                      className={`font-semibold shrink-0 tabular-nums ${
                                         h.pct >= 80
                                           ? "text-emerald-400"
                                           : h.pct >= 50
@@ -547,7 +524,7 @@ export function MissionArchiveCard() {
                                           : "text-rose-400"
                                       }`}
                                     >
-                                      {h.completed}/{h.total} ({h.pct}%)
+                                      {h.completed}/{h.total} · {h.pct}%
                                     </span>
                                   </div>
                                   <div className="h-1.5 w-full rounded-full bg-surface-2">
@@ -570,7 +547,7 @@ export function MissionArchiveCard() {
                       )}
 
                       {/* NESTED WEEKS LIST */}
-                      <div className="space-y-2.5">
+                      <div className="space-y-2">
                         {group.weeks.map((archive) => {
                           const hasValidSynthesis =
                             archive.aiSynthesis &&
@@ -603,12 +580,12 @@ export function MissionArchiveCard() {
                                   ? "border-rose-500/60 bg-rose-500/5"
                                   : isHolidayWeek
                                   ? "border-amber-500/50 bg-amber-500/5"
-                                  : "border-border bg-surface-2/40"
+                                  : "border-border/80 bg-surface-2/30"
                               }`}
                             >
                               {/* WEEK HEADER */}
                               <div
-                                className={`px-3.5 py-3 transition-colors ${
+                                className={`px-3.5 py-2.5 transition-colors ${
                                   !isDeleting ? "hover:bg-surface-2/60" : ""
                                 }`}
                               >
@@ -623,7 +600,7 @@ export function MissionArchiveCard() {
                                       {isHolidayWeek && (
                                         <span className="mb-1 inline-flex w-fit items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-500">
                                           <Palmtree className="size-3" />
-                                          Holiday Mode · Off Plan
+                                          Holiday Mode
                                         </span>
                                       )}
                                       <span className="font-bold text-sm leading-tight text-foreground truncate">
@@ -638,7 +615,7 @@ export function MissionArchiveCard() {
                                   {!isDeleting ? (
                                     <div className="flex items-center gap-1.5 shrink-0">
                                       <div
-                                        className={`min-w-[52px] h-7 px-2 flex items-center justify-center rounded-full text-[11px] font-bold ${
+                                        className={`min-w-[48px] h-6 px-2 flex items-center justify-center rounded-full text-[11px] font-bold ${
                                           archive.overallPercentage >= 80
                                             ? "bg-emerald-500/20 text-emerald-400"
                                             : archive.overallPercentage >= 50
