@@ -1,7 +1,11 @@
-import { getCurrentDate, getDeloadOffset } from "../utils/dateUtils";
+import { getCurrentDate, getDeloadOffset, todayKey, weekdayOfKey } from "../utils/dateUtils";
 import { getPlan, getPlanBlueprint } from "./planEngine";
 import { getHolidayForDate } from "./holidayMode";
 import type { BlockDef, HabitDefinition, PhaseDef, PlanState } from "./planTypes";
+
+// One implementation of the day-key helpers (they used to be duplicated here with
+// slightly different behaviour). Existing imports from this file keep working.
+export { todayKey, lastSundayKey } from "../utils/dateUtils";
 
 export type {
   AscensionUserProfile,
@@ -13,6 +17,8 @@ export type {
   PhaseDef,
   PlanState,
 } from "./planTypes";
+
+const DAY_MS = 86_400_000;
 
 /** Historic accessor name. Both tenants now read the same engine state. */
 export function getAscensionProfile(): PlanState {
@@ -64,13 +70,13 @@ export function getProgramStartDate(): Date {
 /** 1-based week number of the programme for the supplied date. */
 export function getProgramWeekNumber(now = getCurrentDate()): number {
   const diffDays = Math.ceil(
-    Math.abs(now.getTime() - getProgramStartDate().getTime()) / 86_400_000,
+    Math.abs(now.getTime() - getProgramStartDate().getTime()) / DAY_MS,
   );
   return Math.max(1, Math.ceil(diffDays / 7));
 }
 
 export function daysBetween(from: Date, to: Date) {
-  return Math.ceil((to.getTime() - from.getTime()) / 86_400_000);
+  return Math.ceil((to.getTime() - from.getTime()) / DAY_MS);
 }
 
 export function getLongTermTarget(): string {
@@ -99,42 +105,50 @@ const FALLBACK_PHASE: PhaseDef = {
   blocks: [FALLBACK_BLOCK],
 };
 
+/**
+ * When a block really runs. The deload offset shifts BOTH ends once, exactly like the
+ * dates shown on the Roadmap. (Previously the end was shifted twice, so after a deload
+ * the previous block lingered for an extra week.)
+ */
+function getBlockBoundsMs(block: BlockDef, offsetDays: number) {
+  const shift = offsetDays * DAY_MS;
+  return {
+    startMs: new Date(`${block.start}T00:00:00Z`).getTime() + shift,
+    endMs: new Date(`${block.end}T23:59:59.999Z`).getTime() + shift,
+  };
+}
+
 export function getActiveBlockDetails(now = getCurrentDate()) {
   const phases = getPhases();
   const offsetDays = getDeloadOffset();
-  const adjustedNowMs = now.getTime() - offsetDays * 86_400_000;
+  const nowMs = now.getTime();
 
   let activePhase: PhaseDef = phases[0] ?? FALLBACK_PHASE;
   let activeBlock: BlockDef = activePhase.blocks[0] ?? FALLBACK_BLOCK;
 
+  // The active block is the latest one that has started. Matching on start only means a
+  // gap between two blocks can never drop the app back to Block 1, and after the final
+  // block ends the last block simply stays active.
   for (const phase of phases) {
     for (const block of phase.blocks) {
-      const startMs = new Date(`${block.start}T00:00:00Z`).getTime();
-      const endMs = new Date(`${block.end}T23:59:59Z`).getTime() + offsetDays * 86_400_000;
-
-      if (adjustedNowMs >= startMs && adjustedNowMs <= endMs) {
+      if (nowMs >= getBlockBoundsMs(block, offsetDays).startMs) {
         activePhase = phase;
         activeBlock = block;
-        break;
       }
     }
-  }
-
-  const lastPhase: PhaseDef = phases[phases.length - 1] ?? activePhase;
-  const lastBlock: BlockDef = lastPhase.blocks[lastPhase.blocks.length - 1] ?? activeBlock;
-  if (adjustedNowMs > new Date(`${lastBlock.end}T23:59:59Z`).getTime() + offsetDays * 86_400_000) {
-    activePhase = lastPhase;
-    activeBlock = lastBlock;
   }
 
   return { activePhase, activeBlock };
 }
 
 export function getActiveHabits(now = getCurrentDate()): HabitDefinition[] {
-  const holiday = getHolidayForDate(now.toISOString().slice(0, 10));
+  // Date key and weekday both come from the same UTC day key so they can't disagree.
+  const dayKey = todayKey(now);
+  const holiday = getHolidayForDate(dayKey);
   if (holiday && holiday.habits.length > 0) return holiday.habits;
 
-  const isWeekend = now.getDay() === 0 || now.getDay() === 6;
+  const weekday = weekdayOfKey(dayKey);
+  const isWeekend = weekday === 0 || weekday === 6;
   const { activeBlock } = getActiveBlockDetails(now);
   const plan = getPlan();
   const labels = plan.habitLabels ?? getPlanBlueprint().habitLabels;
@@ -174,20 +188,26 @@ export function getActiveHabits(now = getCurrentDate()): HabitDefinition[] {
     sublabel: labels.caloriesSublabel,
   };
 
-  const blockSpecificHabits: HabitDefinition[] =
-    activeBlock.blockHabits && activeBlock.blockHabits.length > 0
-      ? activeBlock.blockHabits
-      : [stepsHabit];
+  // Steps is a permanent daily habit. A block's own habits are ADDITIONAL to it, unless the
+  // block defines its own "steps" habit (e.g. custom wording), which then takes its place.
+  // (Previously any blockHabits silently removed steps, which would have happened again
+  // at the start of every future phase.)
+  const blockHabits = activeBlock.blockHabits ?? [];
+  const blockDefinesSteps = blockHabits.some((h) => h.key === "steps");
+  const middleHabits = blockDefinesSteps ? blockHabits : [stepsHabit, ...blockHabits];
 
-  return [workoutHabit, timeHabit, ...blockSpecificHabits, proteinHabit, caloriesHabit];
+  return [workoutHabit, timeHabit, ...middleHabits, proteinHabit, caloriesHabit];
 }
 
 export function getActiveBlockCountdown(now = getCurrentDate()) {
   const { activePhase, activeBlock } = getActiveBlockDetails(now);
   const offsetDays = getDeloadOffset();
 
-  const start = new Date(new Date(`${activeBlock.start}T00:00:00Z`).getTime());
-  const end = new Date(new Date(`${activeBlock.end}T23:59:59Z`).getTime() + offsetDays * 86_400_000);
+  // Both ends shifted by the same offset (the start used to be left unshifted, which
+  // inflated the block length and skewed week/progress during a deload).
+  const { startMs, endMs } = getBlockBoundsMs(activeBlock, offsetDays);
+  const start = new Date(startMs);
+  const end = new Date(endMs);
 
   const total = Math.max(1, daysBetween(start, end));
   const daysLeft = Math.max(0, daysBetween(now, end));
@@ -197,12 +217,9 @@ export function getActiveBlockCountdown(now = getCurrentDate()) {
   const currentWeek = Math.min(totalWeeks, Math.floor(elapsed / 7) + 1);
   const progress = Math.min(100, Math.max(0, Math.round((elapsed / total) * 100)));
 
-  const formatDate = (dateStr: string, addOffset = false) => {
+  const formatDate = (dateStr: string) => {
     const [y, m, d] = dateStr.split("-").map(Number);
-    const dateObj = new Date(Date.UTC(y, m - 1, d));
-    if (addOffset) {
-      dateObj.setUTCDate(dateObj.getUTCDate() + offsetDays);
-    }
+    const dateObj = new Date(Date.UTC(y, m - 1, d + offsetDays));
     return dateObj.toLocaleDateString("en-GB", {
       day: "numeric",
       month: "short",
@@ -216,7 +233,7 @@ export function getActiveBlockCountdown(now = getCurrentDate()) {
     blockName: activeBlock.name,
     window: activeBlock.window,
     goal: activeBlock.bullets[0] || activePhase.summary,
-    dateRange: `${formatDate(activeBlock.start)} — ${formatDate(activeBlock.end, true)}`,
+    dateRange: `${formatDate(activeBlock.start)} — ${formatDate(activeBlock.end)}`,
     currentWeek,
     totalWeeks,
     daysLeft,
@@ -232,19 +249,4 @@ export function countdownTo(target: Date, now = getCurrentDate()) {
     weeks: Math.floor(days / 7),
     months: Math.max(0, Math.round(days / 30.44)),
   };
-}
-
-export function todayKey(now = getCurrentDate()) {
-  if (typeof window !== "undefined") {
-    const testDate = localStorage.getItem("p35_test_date");
-    if (testDate) return testDate;
-  }
-  return now.toISOString().slice(0, 10);
-}
-
-export function lastSundayKey(now = getCurrentDate()) {
-  const d = new Date(now);
-  const day = d.getUTCDay();
-  d.setUTCDate(d.getUTCDate() - day);
-  return d.toISOString().slice(0, 10);
 }
