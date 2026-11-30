@@ -220,7 +220,16 @@ export function NonNegotiables({ userId, onDateChange }: { userId: string | null
               <s.icon className="mt-0.5 size-4 shrink-0 text-primary" />
               <div className="min-w-0">
                 <p className="stat-label">{s.label}</p>
-                <p className="text-sm font-semibold break-words">{s.value}</p>
+                <p className="text-sm font-semibold break-words">
+                  {s.label === "Routine"
+                    ? // Split on " · " so "Now · Goal" style routines show on separate lines
+                      s.value.split(" · ").map((part) => (
+                        <span key={part} className="block">
+                          {part}
+                        </span>
+                      ))
+                    : s.value}
+                </p>
               </div>
             </div>
           ))}
