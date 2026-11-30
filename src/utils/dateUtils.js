@@ -8,7 +8,7 @@
  * in British Summer Time).
  */
 
-export function getCurrentDate(): Date {
+export function getCurrentDate() {
   if (typeof window !== "undefined") {
     try {
       const testDate = localStorage.getItem("p35_test_date");
@@ -24,11 +24,11 @@ export function getCurrentDate(): Date {
   return new Date();
 }
 
-export function getCurrentDateString(): string {
+export function getCurrentDateString() {
   return todayKey(getCurrentDate());
 }
 
-export function getDeloadOffset(): number {
+export function getDeloadOffset() {
   if (typeof window !== "undefined") {
     try {
       const parsed = parseInt(localStorage.getItem("p35_deload_offset") ?? "", 10);
@@ -50,18 +50,18 @@ export function toggleDeloadWeek() {
   }
 }
 
-export function todayKey(now: Date = getCurrentDate()): string {
+export function todayKey(now = getCurrentDate()) {
   return now.toISOString().slice(0, 10);
 }
 
 /** The Sunday on or before the given date, as a UTC day key. */
-export function lastSundayKey(now: Date = getCurrentDate()): string {
+export function lastSundayKey(now = getCurrentDate()) {
   const d = new Date(now);
   d.setUTCDate(d.getUTCDate() - d.getUTCDay());
   return d.toISOString().slice(0, 10);
 }
 
 /** Weekday (0 = Sunday ... 6 = Saturday) of a YYYY-MM-DD key, independent of device timezone. */
-export function weekdayOfKey(key: string): number {
+export function weekdayOfKey(key) {
   return new Date(`${key}T12:00:00Z`).getUTCDay();
 }
