@@ -1,20 +1,42 @@
-export function getCurrentDate() {
+/**
+ * Date helpers for Project 35.
+ *
+ * Convention: every day key in the app (habit logs, journals, weeks) is a UTC
+ * calendar date in YYYY-MM-DD form. Everything here follows that convention,
+ * and weekdays are derived from the key itself so they can never disagree
+ * with it (the old mix of local getDay() and UTC keys could, around midnight
+ * in British Summer Time).
+ */
+
+export function getCurrentDate(): Date {
   if (typeof window !== "undefined") {
-    const testDate = localStorage.getItem('p35_test_date');
-    return testDate ? new Date(testDate) : new Date();
+    try {
+      const testDate = localStorage.getItem("p35_test_date");
+      if (testDate) {
+        const parsed = new Date(testDate);
+        // A bad test date used to throw later in toISOString(); ignore it instead.
+        if (!Number.isNaN(parsed.getTime())) return parsed;
+      }
+    } catch {
+      // localStorage unavailable (private mode etc.): fall through to real time
+    }
   }
   return new Date();
 }
 
-export function getCurrentDateString() {
-  const d = getCurrentDate();
-  return d.toISOString().split('T')[0];
+export function getCurrentDateString(): string {
+  return todayKey(getCurrentDate());
 }
 
-export function getDeloadOffset() {
+export function getDeloadOffset(): number {
   if (typeof window !== "undefined") {
-    const stored = localStorage.getItem('p35_deload_offset');
-    return stored ? parseInt(stored, 10) : 0;
+    try {
+      const parsed = parseInt(localStorage.getItem("p35_deload_offset") ?? "", 10);
+      // Guard against NaN, which would otherwise poison every date calculation.
+      return Number.isFinite(parsed) ? parsed : 0;
+    } catch {
+      return 0;
+    }
   }
   return 0;
 }
@@ -23,19 +45,23 @@ export function toggleDeloadWeek() {
   const current = getDeloadOffset();
   const next = current === 0 ? 7 : 0;
   if (typeof window !== "undefined") {
-    localStorage.setItem('p35_deload_offset', next.toString());
+    localStorage.setItem("p35_deload_offset", next.toString());
     window.location.reload();
   }
 }
 
-export function todayKey(now = getCurrentDate()) {
+export function todayKey(now: Date = getCurrentDate()): string {
   return now.toISOString().slice(0, 10);
 }
 
-export function lastSundayKey(now = getCurrentDate()) {
+/** The Sunday on or before the given date, as a UTC day key. */
+export function lastSundayKey(now: Date = getCurrentDate()): string {
   const d = new Date(now);
-  const day = d.getDay();
-  const diff = day === 0 ? 0 : day;
-  d.setDate(d.getDate() - diff);
+  d.setUTCDate(d.getUTCDate() - d.getUTCDay());
   return d.toISOString().slice(0, 10);
+}
+
+/** Weekday (0 = Sunday ... 6 = Saturday) of a YYYY-MM-DD key, independent of device timezone. */
+export function weekdayOfKey(key: string): number {
+  return new Date(`${key}T12:00:00Z`).getUTCDay();
 }
